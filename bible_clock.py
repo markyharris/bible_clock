@@ -451,10 +451,39 @@ def update_time():
         )
     
 
-# Main Execution 
-if __name__ == "__main__":    
+def ensure_fullscreen(attempt=0):
+    """Re-assert fullscreen during the first seconds after launch.
+
+    On a cold boot the autostart entry can fire before the desktop's
+    window manager is ready, and a fullscreen request made that
+    early is silently dropped - the clock then opens at its natural
+    (small) size and stays there (the 'reboot and hope' bug). This
+    checks a few times over the first ~10 s and re-asks until the
+    request lands; once fullscreen sticks, nothing changes.
+    """
+    try:
+        if not root.attributes('-fullscreen'):
+            sw = root.winfo_screenwidth()
+            sh = root.winfo_screenheight()
+            root.geometry(f"{sw}x{sh}+0+0")
+            root.attributes('-fullscreen', True)
+    except Exception:
+        pass
+    if attempt < 5:
+        root.after(2000, ensure_fullscreen, attempt + 1)
+
+
+# Main Execution
+if __name__ == "__main__":
     # Create the main window using tkinter
     root = tk.Tk()
+    # Size the window to the screen explicitly as well as asking
+    # for fullscreen: if the fullscreen request is dropped (see
+    # ensure_fullscreen), the window still opens full-size instead
+    # of shrinking to fit its contents.
+    sw = root.winfo_screenwidth()
+    sh = root.winfo_screenheight()
+    root.geometry(f"{sw}x{sh}+0+0")
     root.attributes('-fullscreen', True)
     root.title("Bible Clock")
     root.configure(bg=bg_color, cursor="none", borderwidth=bdr_width, relief="groove") # arrow
@@ -554,8 +583,11 @@ if __name__ == "__main__":
     invisible_button6.place(relx=1.0, y=85, anchor="ne") 
 
 
-    # Initial call to update the time and verse 
+    # Initial call to update the time and verse
     update_time()
+
+    # Guard against the boot-time fullscreen race
+    ensure_fullscreen()
 
     # Start the Tkinter event loop
     root.mainloop()

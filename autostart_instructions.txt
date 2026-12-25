@@ -28,6 +28,14 @@ save and exit.
 
 Press Ctrl+X, then Y to confirm saving, and Enter to write the file. Reboot your Raspberry Pi.
 
+Note: bible_clock.py guards against the boot-time race where the
+autostart fires before the window manager is ready (the clock used
+to occasionally open as a small window): it sizes itself to the
+screen and re-asserts fullscreen during its first ~10 seconds.
+If a system still shows the problem, delaying the launcher helps:
+change the Exec line to
+    Exec=/bin/sh -c "sleep 5; /usr/bin/python3 /path/to/your/script.py"
+
     sudo reboot
 
 After rebooting, your Python script will automatically launch once the desktop environment is fully loaded.
