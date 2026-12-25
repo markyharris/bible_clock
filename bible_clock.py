@@ -3,7 +3,7 @@
 # tkinter color chart; https://cs111.wellesley.edu/archive/cs111_fall14/public_html/labs/lab12/tkintercolor.html
 # This version displays to cmd line and to Display in Full Screen Mode
 # See file 'autostart_instructions.txt' to setup RPi to automatically execute bible_clock.py
-# See file 'config.py' to change colors, borders etc.
+# See file 'config.json' (created next to this script on first run) to change colors, borders etc.
 # See file 'bible_dict' for available bible versions from API, as well as fonts used.
 # sudo apt install brightnessctl, sudo brightnessctl set <percentage>% for touch screen calibration
 # Light and Dark modes now available.
@@ -20,20 +20,78 @@ import tkinter as tk
 from tkinter import *
 from time import strftime
 from bible_structure import *
-from config import *
 from bible_dict import *
 
-# Variables and Constants
-global font_label_size
-global font_msg_size
+# ------------------------------------------------------------------
+# Settings
+#
+# Settings live in config.json next to this script. On first run
+# they come from the old config.py if it is there (one-time
+# migration) or from the defaults below. The file is rewritten
+# only when a setting actually changes, and the write is atomic
+# (temp file + rename), so a power cut mid-save cannot leave a
+# half-written file behind. The old code rewrote config.py on
+# every save call - several times a minute - which wore the SD
+# card and risked exactly that corruption.
+# ------------------------------------------------------------------
+SETTING_NAMES = [
+    "hour_12", "light_dark_mode", "use_screen_mode",
+    "light_mode_on", "dark_mode_on",
+    "dark_bg_color", "dark_msg_color", "dark_label_color",
+    "light_bg_color", "light_msg_color", "light_label_color",
+    "bg_color", "msg_color", "label_color", "line_color",
+    "border_color", "y_offset", "bdr_width",
+    "font_label_size", "font_msg_size", "debug_toggle",
+]
+
+DEFAULT_SETTINGS = {
+    "hour_12": 1, "light_dark_mode": 1, "use_screen_mode": 1,
+    "light_mode_on": "0730", "dark_mode_on": "2100",
+    "dark_bg_color": "black", "dark_msg_color": "white",
+    "dark_label_color": "orange",
+    "light_bg_color": "navajo white", "light_msg_color": "black",
+    "light_label_color": "red4",
+    "bg_color": "navajo white", "msg_color": "black",
+    "label_color": "red4", "line_color": "light grey",
+    "border_color": "red4", "y_offset": 5, "bdr_width": 15,
+    "font_label_size": 72, "font_msg_size": 36, "debug_toggle": 0,
+}
+
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_JSON_PATH = os.path.join(_SCRIPT_DIR, "config.json")
+
+
+def load_settings():
+    """Settings dict: config.json if present, else the legacy
+    config.py values, else the defaults. Missing keys fall back
+    to the defaults, so a partial or older file still runs."""
+    settings = dict(DEFAULT_SETTINGS)
+    try:
+        with open(CONFIG_JSON_PATH) as f:
+            stored = json.load(f)
+        for name in SETTING_NAMES:
+            if name in stored:
+                settings[name] = stored[name]
+        return settings
+    except (OSError, ValueError):
+        pass
+    try:
+        import config as legacy_config
+        for name in SETTING_NAMES:
+            if hasattr(legacy_config, name):
+                settings[name] = getattr(legacy_config, name)
+    except ImportError:
+        pass
+    return settings
+
+
+globals().update(load_settings())
+
 
 
 # Routines
 def toggle_time_mode():
-    global hour_12,light_dark_mode,use_screen_mode,light_mode_on,dark_mode_on,dark_bg_color
-    global dark_msg_color,dark_label_color,light_bg_color,light_msg_color,light_label_color
-    global bg_color,msg_color,label_color,line_color,border_color,y_offset,bdr_width,font_label_size
-    global font_msg_size,debug_toggle
+    global use_screen_mode
 
     if debug_toggle == 1:
         print('use_screen_mode',use_screen_mode)
@@ -52,10 +110,7 @@ def toggle_time_mode():
 def check_time_and_toggle(): # Set the light/dark mode from the configured window
 
     # if light_dark_mode = 1 then light, otherwise dark
-    global hour_12,light_dark_mode,use_screen_mode,light_mode_on,dark_mode_on,dark_bg_color
-    global dark_msg_color,dark_label_color,light_bg_color,light_msg_color,light_label_color
-    global bg_color,msg_color,label_color,line_color,border_color,y_offset,bdr_width,font_label_size
-    global font_msg_size,debug_toggle
+    global light_dark_mode,bg_color,msg_color,label_color
 
     # Work out which mode the clock should be in right now, rather
     # than the old check that only fired when a tick landed exactly
@@ -96,10 +151,7 @@ def check_time_and_toggle(): # Set the light/dark mode from the configured windo
 
 
 def screen_mode():
-    global hour_12,light_dark_mode,use_screen_mode,light_mode_on,dark_mode_on,dark_bg_color
-    global dark_msg_color,dark_label_color,light_bg_color,light_msg_color,light_label_color
-    global bg_color,msg_color,label_color,line_color,border_color,y_offset,bdr_width,font_label_size
-    global font_msg_size,debug_toggle
+    global light_dark_mode,bg_color,msg_color,label_color
 
     if light_dark_mode == 1:
         light_dark_mode = 0
@@ -133,7 +185,6 @@ def get_verse(version_code="en-asv", book = "genesis", chapter = "1", verse_num 
 
 def get_time():
     """Returns the current time, current hour and current minutes"""
-    global hour_12
     if hour_12 == 1:
         current_time = strftime('%-I:%M %p') # 12 hour format
         current_hour = strftime('%-I')
@@ -174,7 +225,6 @@ def get_random_bible_book():
     
 
 def draw_line(y = 10):
-    global bg_color
     """Create and draw horizontal separation line."""
     # Get the screen width
     screen_width = root.winfo_screenwidth()
@@ -206,7 +256,7 @@ def get_random_bible_version():
 
 
 def toggle_hours():
-    global hour_12, bg_color
+    global hour_12
     if hour_12 == 1:
         hour_12 = 0
     else:
@@ -222,89 +272,45 @@ def toggle_hours():
 
 
 def quit_clock():
-    global bg_color
     print("Quitting Bible Clock to Desktop...")
     update_display_settings()
     sys.exit()
     
     
 def shutdown_pi():
-    global bg_color
     print("Initiating Raspberry Pi shutdown...")
     update_display_settings()
     os.system("sudo shutdown -h now")
 
 
 def reboot_pi():
-    global bg_color
     print("System reboot initiated.")
     update_display_settings()
     subprocess.run(["sudo", "reboot", "-n", "-f"], check=True)
 
 
-def update_display_settings(): # Function to update variables and write to config.py
-    global hour_12,light_dark_mode,use_screen_mode,light_mode_on,dark_mode_on,dark_bg_color
-    global dark_msg_color,dark_label_color,light_bg_color,light_msg_color,light_label_color
-    global bg_color,msg_color,label_color,line_color,border_color,y_offset,bdr_width,font_label_size
-    global font_msg_size,debug_toggle
-    
-    # Write updated values to config.py
-    with open("config.py", "w") as f:
-        f.write(f'# Feel Free to change the first 11 parameters\n')
-        f.write(f'hour_12 = {hour_12}    # 1 for 12 hour, 0 for 24 hour\n')
-        f.write(f'light_dark_mode = {light_dark_mode}    # 1 = Light mode, 0 = Dark mode\n')
-        f.write(f'use_screen_mode = {use_screen_mode}    # 1 = Turn on light/dark mode switching\n')
-        f.write(f'light_mode_on = "{light_mode_on}"    # 4 digit 12 or 24 hour time in quotes, no :\n')
-        f.write(f'dark_mode_on = "{dark_mode_on}"    # 4 digit 12 or 24 hour time in quotes, no :\n')
-        f.write(f'\n')
-        f.write(f'# specify colors for light and dark mode.\n') 
-        f.write(f'dark_bg_color = "{dark_bg_color}"    # Specify color by name or Hex Code\n')
-        f.write(f'dark_msg_color = "{dark_msg_color}"    # Specify color by name or Hex Code\n')
-        f.write(f'dark_label_color = "{dark_label_color}"    # Specify color by name or Hex Code\n')
-        f.write(f'light_bg_color = "{light_bg_color}"    # Specify color by name or Hex Code\n')
-        f.write(f'light_msg_color = "{light_msg_color}"    # Specify color by name or Hex Code\n')
-        f.write(f'light_label_color = "{light_label_color}"    # Specify color by name or Hex Code\n')
-        f.write(f'\n')
-        f.write(f'# No need to change below this line unless you want to experiment\n')
-        f.write(f'bg_color = "{bg_color}"\n')
-        f.write(f'msg_color = "{msg_color}"\n')
-        f.write(f'label_color = "{label_color}"\n')
-        f.write(f'line_color = "{line_color}"\n')
-        f.write(f'border_color = "{border_color}"\n')
-        f.write(f'y_offset = {y_offset}\n')
-        f.write(f'bdr_width = {bdr_width}\n')
-        f.write(f'font_label_size = {font_label_size}\n')
-        f.write(f'font_msg_size = {font_msg_size}\n')
-        f.write(f'debug_toggle = {debug_toggle}\n')
+def collect_settings():
+    """The current settings as a dict (the values in the globals)."""
+    return {name: globals()[name] for name in SETTING_NAMES}
 
-    
-    return {
-        "hour_12": hour_12,
-        "light_dark_mode": light_dark_mode,
-        "use_screen_mode": use_screen_mode,
-        "light_mode_on": light_mode_on,
-        "dark_mode_on": dark_mode_on,
-        "dark_bg_color": dark_bg_color,
-        "dark_msg_color": dark_msg_color,
-        "dark_label_color": dark_label_color,
-        "light_bg_color": light_bg_color,
-        "light_msg_color": light_msg_color,
-        "light_label_color": light_label_color,
-        "bg_color": bg_color,
-        "msg_color": msg_color,
-        "label_color": label_color,
-        "line_color": line_color,
-        "border_color": border_color,
-        "y_offset": y_offset,
-        "bdr_width": bdr_width,
-        "font_label_size": font_label_size,
-        "font_msg_size": font_msg_size,
-        "debug_toggle": debug_toggle
-    }
+
+def update_display_settings(): # Save the settings, but only if one changed
+    settings = collect_settings()
+    try:
+        with open(CONFIG_JSON_PATH) as f:
+            if json.load(f) == settings:
+                return settings # unchanged - leave the SD card alone
+    except (OSError, ValueError):
+        pass
+    tmp_path = CONFIG_JSON_PATH + ".tmp"
+    with open(tmp_path, "w") as f:
+        json.dump(settings, f, indent=2, sort_keys=True)
+        f.write("\n")
+    os.replace(tmp_path, CONFIG_JSON_PATH) # atomic: no half-written config
+    return settings
 
 
 def check_label_len(book):
-    global font_label_size
     if debug_toggle: print("length=",len(book))
     if len(book) >= 15:
         temp_font_size = font_label_size - 30
@@ -315,7 +321,6 @@ def check_label_len(book):
 
 
 def check_verse_len(verse_text):
-    global font_msg_size
     # Thresholds must run high to low. The old order tested >= 200
     # first, so the >= 265 / >= 350 shrink steps and the <= 100 /
     # <= 50 grow steps could never be reached, and long verses
@@ -341,50 +346,8 @@ def check_verse_len(verse_text):
     return max(12, temp_font_size)
 
  
-def create_wipe(root, canvas):
-    """
-    Creates and starts a screen wipe animation.
-    """
-    canvas_width = canvas.winfo_width()
-    canvas_height = canvas.winfo_height()
-
-    # Create the wiping rectangle just off the left edge of the canvas
-    # The `wipe_rect` variable is assigned the ID of the created canvas item.
-    wipe_rect = canvas.create_rectangle(
-        -canvas_width, 0, 0, canvas_height, fill="black", outline="black"
-    )
-
-    # Start the animation loop
-    animate_wipe(root, canvas, wipe_rect, canvas_width)
-
-
-def animate_wipe(root, canvas, item_id, target_x):
-    """
-    Recursively moves the wipe rectangle across the canvas.
-    """
-    # Get the current position of the item
-    coords = canvas.coords(item_id)
-    current_x = coords[0]
-
-    # If the wipe is not finished, move it and schedule the next step
-    if current_x < target_x:
-        canvas.move(item_id, 10, 0)  # Move 10 pixels to the right
-        root.after(10, animate_wipe, root, canvas, item_id, target_x)
-    else:
-        # After the wipe is complete, clean up the rectangle.
-        # Here you could load new screen elements.
-        canvas.delete(item_id)
-        print("Wipe complete. Ready to show new content.")
-        
-        
 def update_time():
-#    create_wipe(root, canvas_wipe)
-    
     """Updates the clock label with the current time."""
-    global hour_12,light_dark_mode,use_screen_mode,light_mode_on,dark_mode_on,dark_bg_color
-    global dark_msg_color,dark_label_color,light_bg_color,light_msg_color,light_label_color
-    global bg_color,msg_color,label_color,line_color,border_color,y_offset,bdr_width,font_label_size
-    global font_msg_size,debug_toggle
 
     if use_screen_mode == 1:
         check_time_and_toggle() # Check the time to see if screen mode should change
@@ -545,13 +508,8 @@ if __name__ == "__main__":
     )
     clock_label.pack(anchor='center', expand=True)  # Center the label in the window
     
-    # Create a Canvas widget for line
-    canvas = tk.Canvas(root, bg=bg_color)
     root.update_idletasks() # Update the window to get accurate dimensions
     draw_line(y_offset) # pass the Y coordinate
-    
-#    canvas_wipe = tk.Canvas(root, width=500, height=400, bg="darkgrey")
-#    canvas_wipe.pack(pady=10)
 
      
     # Create a Message widget to display the Verse Text

@@ -1,3 +1,6 @@
+# Bible Clock per-install settings (created at runtime, differs per clock)
+config.json
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
