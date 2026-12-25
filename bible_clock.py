@@ -49,36 +49,47 @@ def toggle_time_mode():
     update_display_settings()
 
 
-def check_time_and_toggle(): # Change the light/dark mode if use_screen_mode is set
-    
+def check_time_and_toggle(): # Set the light/dark mode from the configured window
+
     # if light_dark_mode = 1 then light, otherwise dark
     global hour_12,light_dark_mode,use_screen_mode,light_mode_on,dark_mode_on,dark_bg_color
     global dark_msg_color,dark_label_color,light_bg_color,light_msg_color,light_label_color
     global bg_color,msg_color,label_color,line_color,border_color,y_offset,bdr_width,font_label_size
     global font_msg_size,debug_toggle
-    
-    button6_text = "Light/Dark\nMode On" # newlines create a larger button
 
-    current_time = [time.strftime("%H%M"),time.strftime("%-H%M"),time.strftime("%I%M"),time.strftime("%-I%M")]
-    if debug_toggle == 1: print("time list=",current_time)
-    if debug_toggle == 1: print("Light=",light_mode_on,"Dark=",dark_mode_on)
-    
-    if light_mode_on in current_time:
-        light_dark_mode = 1
+    # Work out which mode the clock should be in right now, rather
+    # than the old check that only fired when a tick landed exactly
+    # on the configured minute (miss that minute - a slow fetch, a
+    # reboot across the switch - and the mode never changed that
+    # day). The light window runs from light_mode_on to dark_mode_on
+    # and may wrap past midnight. Settings are 24-hour "HHMM".
+    light_t = str(light_mode_on).zfill(4)
+    dark_t = str(dark_mode_on).zfill(4)
+    light_start = int(light_t[:2]) * 60 + int(light_t[2:])
+    dark_start = int(dark_t[:2]) * 60 + int(dark_t[2:])
+    now_minutes = int(time.strftime("%H")) * 60 + int(time.strftime("%M"))
+    if light_start <= dark_start:
+        want_light = light_start <= now_minutes < dark_start
+    else:
+        want_light = now_minutes >= light_start or now_minutes < dark_start
+    desired_mode = 1 if want_light else 0
+
+    if debug_toggle == 1: print("now=",now_minutes,"Light=",light_mode_on,"Dark=",dark_mode_on,"desired=",desired_mode)
+
+    if desired_mode == light_dark_mode:
+        return # already in the right mode; nothing to change or save
+
+    light_dark_mode = desired_mode
+    if light_dark_mode == 1:
         bg_color = light_bg_color
         msg_color = light_msg_color
         label_color = light_label_color
-    
-    if dark_mode_on in current_time:
-        light_dark_mode = 0
+        button5_text = "Light\nMode"
+    else:
         bg_color = dark_bg_color
         msg_color = dark_msg_color
         label_color = dark_label_color
-        
-    if light_dark_mode == 0:
-        button5_text = "Dark\nMode" # newlines create a larger button
-    else:
-        button5_text = "Light\nMode"
+        button5_text = "Dark\nMode"
 
     invisible_button5.config(text=button5_text)
     update_display_settings()
@@ -115,7 +126,7 @@ def screen_mode():
 def get_verse(version_code="en-asv", book = "genesis", chapter = "1", verse_num = "1"):
     """Returns the text of a verse given book, chapter and verse number."""
     if debug_toggle == 1: print("https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/"+version_code+"/books/"+book+"/chapters/"+chapter+"/verses/"+verse_num+".json") # debug
-    response = requests.get("https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/"+version_code+"/books/"+book+"/chapters/"+chapter+"/verses/"+verse_num+".json")
+    response = requests.get("https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/"+version_code+"/books/"+book+"/chapters/"+chapter+"/verses/"+verse_num+".json", timeout=10)
     data = response.json()
     return(data["text"])
 
@@ -128,11 +139,21 @@ def get_time():
         current_hour = strftime('%-I')
         current_minutes = strftime('%M')
     else:
-        current_time = strftime('%-H:%M %p') # 24 hour format
+        current_time = strftime('%-H:%M') # 24 hour format
         current_hour = strftime('%-H')
         current_minutes = strftime('%M')
 
     return(current_time, current_hour, current_minutes)
+
+
+def ms_to_next_minute():
+    """Milliseconds until just past the next minute boundary.
+
+    Scheduling each update this way keeps the clock on the minute.
+    The old fixed 60 s delay was added after the verse fetch
+    returned, so the display drifted later by the fetch time.
+    """
+    return int((60 - (time.time() % 60)) * 1000) + 100
 
 
 def get_verses(book, chapter):
@@ -295,25 +316,29 @@ def check_label_len(book):
 
 def check_verse_len(verse_text):
     global font_msg_size
-    if len(verse_text) >= 200:
-        temp_font_size = font_msg_size - 10
-    elif len(verse_text) >= 265:
-        temp_font_size = font_msg_size - 20
-    elif len(verse_text) >= 350:
-        temp_font_size = font_msg_size - 30
-    elif len(verse_text) >= 350:
+    # Thresholds must run high to low. The old order tested >= 200
+    # first, so the >= 265 / >= 350 shrink steps and the <= 100 /
+    # <= 50 grow steps could never be reached, and long verses
+    # overflowed at nearly full size. (The old list had >= 350
+    # twice, at -30 and -40; the -40 step is set at >= 450 here.)
+    # The result is floored at 12: the deepest shrink on the
+    # longest verses would otherwise go negative.
+    n = len(verse_text)
+    if n >= 450:
         temp_font_size = font_msg_size - 40
-        
-    elif len(verse_text) <= 200:
-        temp_font_size = font_msg_size + 0
-    elif len(verse_text) <= 100:
-        temp_font_size = font_msg_size + 10        
-    elif len(verse_text) <= 50:
-        temp_font_size = font_msg_size + 15        
-
+    elif n >= 350:
+        temp_font_size = font_msg_size - 30
+    elif n >= 265:
+        temp_font_size = font_msg_size - 20
+    elif n >= 200:
+        temp_font_size = font_msg_size - 10
+    elif n <= 50:
+        temp_font_size = font_msg_size + 15
+    elif n <= 100:
+        temp_font_size = font_msg_size + 10
     else:
         temp_font_size = font_msg_size
-    return temp_font_size
+    return max(12, temp_font_size)
 
  
 def create_wipe(root, canvas):
@@ -374,32 +399,54 @@ def update_time():
     
     current_time, current_hour, current_minutes = get_time() # get time
     chapter = int(current_hour)
-    if current_minutes == "00": current_minutes = "-1" # force display time at top of hour    
-    current_minutes = current_minutes.lstrip('0') # fix for api call requirements
-    
+    if chapter == 0:
+        chapter = 12 # midnight: there is no chapter 0 - the 12 AM chapter is 12
+    chapter = str(chapter)
+    top_of_hour = current_minutes == "00"
+    minute_num = int(current_minutes)
+    current_minutes = str(minute_num) # API form: no leading zero
+
     # Pick random Version to display along with font to use
     version_key, version_name, version_font, version_code = get_random_bible_version()
     if debug_toggle: print(version_key, version_name, version_font, version_code) # debug
 
-    # Pick random book to display. Check to see if the book has verse to display. If not try again.
-    for j in range(len(bible_structure)): 
-        book = get_random_bible_book().lower() # get a random book name
-        book_label = book.capitalize()
-        book = book.replace(" ", "") # fix for api call requirements
+    if top_of_hour:
+        # No verse 0 exists, so the top of the hour shows the time
+        # alone. (This used to be forced by asking the API for
+        # verse "-1" and letting the call fail.)
+        print("\033[1m\033[91m"+current_time+"\033[0m"+"\n")
+        clock_label.config(
+            text=current_time,
+            fg=label_color,bg=bg_color,
+            font=(version_font,
+            font_label_size+10)
+            )
+        msg.config(
+            text="",
+            aspect=200,fg=msg_color,bg=bg_color,
+            font=(version_font,check_verse_len(""),"italic")
+            )
+        clock_label.after(ms_to_next_minute(), update_time)
+        return
 
-        verses = get_verses(book, chapter) # Get the number of verses in the book, chapter
+    # Pick random book to display. Check to see if the book has verse to display. If not try again.
+    for j in range(len(bible_structure)):
+        book_name = get_random_bible_book() # proper name as written, e.g. "1 Samuel"
+        book_label = book_name # display it exactly as written
+        book = book_name.lower().replace(" ", "") # API form
+
+        verses = get_verses(book_name, chapter) # matches on the full name
         if verses == None: # if None, get another random book name
             continue
-        if int(current_minutes) > int(verses): # If there aren't enough verses in chapter repeat
+        if minute_num > int(verses): # If there aren't enough verses in chapter repeat
             continue
         break
 
     try: # Get verse from API, with error catching. If error occurs, just display the time.
-        verse_text = get_verse(version_code, book, current_hour, current_minutes) # Get verse from API
+        verse_text = get_verse(version_code, book, chapter, current_minutes) # Get verse from API
         
         if verse_text != "":
-            book = book.title() # Fix book name for display purposes
-            print(f"\033[1m\033[91m{book} {current_hour}:{current_minutes}\033[0m - {verse_text}\n")
+            print(f"\033[1m\033[91m{book_label} {chapter}:{current_minutes}\033[0m - {verse_text}\n")
         else:
             print("\033[1m\033[91m"+current_time+"\033[0m"+"\n") # if there isn't a usable book, chapter, verse, then display time only
             verse_text = ":::"
@@ -428,7 +475,7 @@ def update_time():
             font=(version_font,check_verse_len(verse_text),"italic")
             )
     
-    clock_label.after(1000*60, update_time) # Schedule update_time to run again after 1000ms (60 second)
+    clock_label.after(ms_to_next_minute(), update_time) # Schedule the next update on the minute boundary
     if verse_text == "":
         return
     
@@ -439,9 +486,9 @@ def update_time():
         leng_of_verse = ""
         
     clock_label.config(
-        text=book_label+" "+current_hour+":"+current_minutes,
+        text=book_label+" "+chapter+":"+current_minutes,
         fg=label_color,bg=bg_color,
-        font=(version_font,check_label_len(book_label+" "+current_hour+":"+current_minutes))
+        font=(version_font,check_label_len(book_label+" "+chapter+":"+current_minutes))
         )
     
     msg.config(
