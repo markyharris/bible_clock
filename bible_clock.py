@@ -52,7 +52,7 @@ SETTING_NAMES = [
     "bg_color", "msg_color", "label_color", "line_color",
     "border_color", "y_offset", "bdr_width",
     "font_label_size", "font_msg_size", "debug_toggle",
-    "verse_source", "font_label", "font_msg", "theme",
+    "verse_source", "font_label", "font_msg", "theme", "translation",
 ]
 
 DEFAULT_SETTINGS = {
@@ -66,7 +66,7 @@ DEFAULT_SETTINGS = {
     "label_color": "red4", "line_color": "light grey",
     "border_color": "red4", "y_offset": 5, "bdr_width": 15,
     "font_label_size": 72, "font_msg_size": 36, "debug_toggle": 0,
-    "verse_source": "auto",
+    "verse_source": "auto", "translation": "random",
     "font_label": "FreeSerif", "font_msg": "FreeSerif", "theme": "classic",
 }
 
@@ -103,6 +103,9 @@ globals().update(load_settings())
 if verse_source not in ("auto", "online", "offline"):
     verse_source = "auto" # unknown value in the settings - use the default behavior
 
+if translation != "random" and translation not in bible_versions:
+    translation = "random" # unknown pinned translation - back to random
+
 # The bundled offline copy is the American Standard Version:
 # public domain, and the API's own default translation. Its
 # display name and font come from bible_dict, like any version.
@@ -111,7 +114,7 @@ OFFLINE_VERSION_NAME, OFFLINE_VERSION_FONT = next(
     ((v[0], v[1]) for v in bible_versions.values() if v[2] == "en-asv"),
     ("American Standard Version", "FreeSerif"))
 
-VERSION = "0.6.4"
+VERSION = "0.6.5"
 VERSION_URL = "https://raw.githubusercontent.com/markyharris/bible_clock/main/version.txt"
 
 # Display themes. A theme is a preset bundle of the ordinary
@@ -646,7 +649,12 @@ def update_time():
     current_minutes = str(minute_num) # API form: no leading zero
 
     # Pick random Version to display along with font to use
-    version_key, version_name, version_font, version_code = get_random_bible_version()
+    if translation == "random":
+        version_key, version_name, version_font, version_code = get_random_bible_version()
+    else:
+        # Pinned from the admin page: same translation every minute.
+        version_key = translation
+        version_name, version_font, version_code = bible_versions[translation]
     if debug_toggle: print(version_key, version_name, version_font, version_code) # debug
 
     if top_of_hour:
@@ -976,7 +984,19 @@ def admin_page():
                          ("offline", "Offline only - bundled ASV")):
         sel = " selected" if verse_source == value else ""
         p.append(f"<option value='{value}'{sel}>{title}</option>")
-    p.append("</select></section>")
+    p.append("</select>")
+    p.append("<label>Translation</label>")
+    p.append("<select name='translation'>")
+    sel = " selected" if translation == "random" else ""
+    p.append(f"<option value='random'{sel}>Random - a different one each minute</option>")
+    for key, info in sorted(bible_versions.items(), key=lambda kv: kv[1][0]):
+        sel = " selected" if translation == key else ""
+        p.append(f"<option value='{_esc(key)}'{sel}>{_esc(info[0])} ({_esc(key)})</option>")
+    p.append("</select>")
+    p.append("<p class='note'>Pin one translation, or leave it on Random. "
+             "The bundled offline copy is the ASV, so with no internet the "
+             "clock shows ASV and labels it as such.</p>")
+    p.append("</section>")
     p.append("<button type='submit' class='save'>Save settings</button>")
     p.append("</form>")
 
@@ -1045,6 +1065,8 @@ def apply_settings_form(form):
         setv("font_msg", form["font_msg"], theme_control=True)
     if form.get("verse_source") in ("auto", "online", "offline"):
         setv("verse_source", form["verse_source"])
+    if form.get("translation") == "random" or form.get("translation") in bible_versions:
+        setv("translation", form["translation"])
     for name in ("light_mode_on", "dark_mode_on"):
         v = form.get(name, "").replace(":", "")
         if len(v) == 4 and v.isdigit():
@@ -1159,7 +1181,7 @@ class AdminHandler(BaseHTTPRequestHandler):
                 "name": "Bible Clock",
                 "version": VERSION,
                 "update_available": update_available(),
-                "verse_source": verse_source,
+                "verse_source": verse_source, "translation": translation,
                 "theme": theme,
                 "ip": local_ip(),
             }
