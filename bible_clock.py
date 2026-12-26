@@ -107,7 +107,7 @@ OFFLINE_VERSION_NAME, OFFLINE_VERSION_FONT = next(
     ((v[0], v[1]) for v in bible_versions.values() if v[2] == "en-asv"),
     ("American Standard Version", "FreeSerif"))
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 VERSION_URL = "https://raw.githubusercontent.com/markyharris/bible_clock/main/version.txt"
 
 # Display themes. A theme is a preset bundle of the ordinary
@@ -919,12 +919,16 @@ def admin_page():
         remote = _update_state.get("remote") or ""
         p.append(f"<div style='margin-top:6px'><span class='badge'>"
                  f"Update available: v{_esc(remote)}</span></div>")
-        p.append("<form method='post' action='/update' style='margin-top:8px'>"
-                 "<button type='submit' class='update'>Update now</button></form>")
-        p.append("<p class='note'>Update now pulls the latest code from GitHub. "
-                 "Reboot afterwards to run it.</p>")
     else:
         p.append("<div>The clock is up to date.</div>")
+    # The Update now button is always on the page, not just when an
+    # update is flagged - a control you cannot see until it matters
+    # is a control you cannot find. Pressing it when up to date is
+    # harmless: git pull just reports that there is nothing to do.
+    p.append("<form method='post' action='/update' style='margin-top:8px'>"
+             "<button type='submit' class='update'>Update now</button></form>")
+    p.append("<p class='note'>Update now pulls the latest code from GitHub and "
+             "shows the result here. Reboot afterwards to run it.</p>")
     if _last_update_result:
         p.append(f"<pre>{_esc(_last_update_result)}</pre>")
     p.append("<div class='sysrow'>")
