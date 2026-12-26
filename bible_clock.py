@@ -14,6 +14,8 @@ import os
 import requests
 import subprocess
 import getpass
+import py_compile
+import tempfile
 import json
 import re
 import socket
@@ -109,7 +111,7 @@ OFFLINE_VERSION_NAME, OFFLINE_VERSION_FONT = next(
     ((v[0], v[1]) for v in bible_versions.values() if v[2] == "en-asv"),
     ("American Standard Version", "FreeSerif"))
 
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 VERSION_URL = "https://raw.githubusercontent.com/markyharris/bible_clock/main/version.txt"
 
 # Display themes. A theme is a preset bundle of the ordinary
@@ -489,15 +491,26 @@ def quit_clock():
     
     
 def shutdown_pi():
+    if _update_in_progress:
+        print("Shutdown refused: an update is in progress.")
+        return
     print("Initiating Raspberry Pi shutdown...")
     update_display_settings()
     os.system("sudo shutdown -h now")
 
 
 def reboot_pi():
+    if _update_in_progress:
+        print("Reboot refused: an update is in progress.")
+        return
     print("System reboot initiated.")
     update_display_settings()
-    subprocess.run(["sudo", "reboot", "-n", "-f"], check=True)
+    # Plain orderly reboot. This used to be "reboot -n -f" - a
+    # forced reboot that skips syncing the filesystems, which is
+    # how the Dec 25, 2026 update got truncated to zero bytes:
+    # files git had just written were still only in memory and
+    # never reached the card. Never reintroduce those flags.
+    subprocess.run(["sudo", "reboot"], check=True)
 
 
 def collect_settings():
@@ -798,6 +811,7 @@ def ensure_fullscreen(attempt=0):
 ADMIN_PORT = 5000
 admin_note = None  # footer label announcing the admin address
 _last_update_result = ""
+_update_in_progress = False
 
 COLOR_FIELDS = [
     ("light_bg_color", "Light background"),
@@ -1045,17 +1059,47 @@ def apply_settings_form(form):
         update_display_settings()
 
 
+def _verify_install():
+    """Check the code on disk is whole (post-update sanity check).
+
+    Born of the Dec 25, 2026 incident: an interrupted update left
+    bible_clock.py at 0 bytes and the clock silently dead. A pull
+    reporting success is not proof the files survived - this
+    checks the main file exists at a sane size and compiles.
+    """
+    path = os.path.join(_SCRIPT_DIR, "bible_clock.py")
+    try:
+        size = os.path.getsize(path)
+        if size < 10000:
+            return False, f"bible_clock.py is only {size} bytes (expected about 53,000)"
+        py_compile.compile(path,
+                           cfile=os.path.join(tempfile.gettempdir(), "bc_verify.pyc"),
+                           doraise=True)
+        return True, f"bible_clock.py is whole ({size:,} bytes) and compiles"
+    except Exception as e:
+        return False, f"bible_clock.py failed its check: {e}"
+
+
 def run_update():
     """The admin's Update now: pull the latest code from GitHub.
 
     The result is shown on the admin page; the owner reboots from
     the same page when ready. Nothing here runs on its own.
     """
-    global _last_update_result
+    global _last_update_result, _update_in_progress
+    if _update_in_progress:
+        _last_update_result = "An update is already running - wait for its result."
+        return
+    _update_in_progress = True
     try:
-        proc = subprocess.run(["git", "-C", _SCRIPT_DIR, "pull"],
-                              capture_output=True, text=True, timeout=180)
-        out = (proc.stdout + proc.stderr).strip()
+        try:
+            proc = subprocess.run(["git", "-C", _SCRIPT_DIR, "pull"],
+                                  capture_output=True, text=True, timeout=180)
+            out = (proc.stdout + proc.stderr).strip()
+            pulled = proc.returncode == 0
+        except Exception as e:
+            out = f"Update failed: {e}"
+            pulled = False
         if not out:
             out = "git pull produced no output."
         if "Permission denied" in out:
@@ -1070,9 +1114,20 @@ def run_update():
                     f"  sudo chown -R {getpass.getuser()} {_SCRIPT_DIR}\n"
                     "Then press Update now again, and run future manual pulls "
                     "without sudo.")
-        _last_update_result = out[-900:]
-    except Exception as e:
-        _last_update_result = f"Update failed: {e}"
+        ok, detail = _verify_install()
+        if pulled:
+            out += (f"\n\nCode check after the pull: {'OK' if ok else 'FAILED'}"
+                    f" - {detail}.")
+            if not ok:
+                out += (" Do NOT reboot - the new code is damaged. Run Update "
+                        "now again, or get help before restarting the clock.")
+        else:
+            out += ("\n\nThe pull did not complete, so the running code was "
+                    f"not replaced. Code check on the files as they stand: "
+                    f"{'OK' if ok else 'FAILED'} - {detail}.")
+        _last_update_result = out[-1200:]
+    finally:
+        _update_in_progress = False
 
 
 class AdminHandler(BaseHTTPRequestHandler):
@@ -1133,11 +1188,19 @@ class AdminHandler(BaseHTTPRequestHandler):
             run_update()
             self._redirect_home()
         elif path == "/reboot":
-            self._send(200, "<p>Rebooting - the clock will be back in a moment.</p>")
-            threading.Timer(1.0, reboot_pi).start()
+            if _update_in_progress:
+                self._send(200, "<p>An update is in progress - wait for its "
+                                "result before rebooting.</p>")
+            else:
+                self._send(200, "<p>Rebooting - the clock will be back in a moment.</p>")
+                threading.Timer(1.0, reboot_pi).start()
         elif path == "/shutdown":
-            self._send(200, "<p>Shutting down.</p>")
-            threading.Timer(1.0, shutdown_pi).start()
+            if _update_in_progress:
+                self._send(200, "<p>An update is in progress - wait for its "
+                                "result before shutting down.</p>")
+            else:
+                self._send(200, "<p>Shutting down.</p>")
+                threading.Timer(1.0, shutdown_pi).start()
         else:
             self._send(404, "not found")
 
