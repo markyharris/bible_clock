@@ -15,6 +15,8 @@ import requests
 import subprocess
 import getpass
 import py_compile
+import glob
+import shutil
 import tempfile
 import json
 import re
@@ -53,6 +55,7 @@ SETTING_NAMES = [
     "border_color", "y_offset", "bdr_width",
     "font_label_size", "font_msg_size", "debug_toggle",
     "verse_source", "font_label", "font_msg", "theme", "translation",
+    "brightness_day", "brightness_night",
 ]
 
 DEFAULT_SETTINGS = {
@@ -67,6 +70,7 @@ DEFAULT_SETTINGS = {
     "border_color": "red4", "y_offset": 5, "bdr_width": 15,
     "font_label_size": 72, "font_msg_size": 36, "debug_toggle": 0,
     "verse_source": "auto", "translation": "random",
+    "brightness_day": 100, "brightness_night": 35,
     "font_label": "FreeSerif", "font_msg": "FreeSerif", "theme": "classic",
 }
 
@@ -114,7 +118,7 @@ OFFLINE_VERSION_NAME, OFFLINE_VERSION_FONT = next(
     ((v[0], v[1]) for v in bible_versions.values() if v[2] == "en-asv"),
     ("American Standard Version", "FreeSerif"))
 
-VERSION = "0.6.5"
+VERSION = "0.7.0"
 VERSION_URL = "https://raw.githubusercontent.com/markyharris/bible_clock/main/version.txt"
 
 # Display themes. A theme is a preset bundle of the ordinary
@@ -261,6 +265,89 @@ def update_available():
 
 
 # Routines
+
+# ---------------------------------------------------------------------
+# Panel brightness (Phase 5): a day level and a night level, applied
+# whenever the light/dark mode changes, at startup, and when the
+# admin saves new levels. "Night" is simply the clock's dark mode -
+# one schedule drives both the palette and the panel.
+#
+# Routes, in order: a kernel backlight device (what brightnessctl
+# drives, with a direct sysfs write as fallback), then DDC/CI via
+# ddcutil, which is how most HDMI panels take brightness commands.
+# If neither exists on the panel, the setting honestly does
+# nothing - a warning is printed once, and the admin page says the
+# same. Software gamma (xrandr) is deliberately not used: under
+# Wayland it reports success while changing nothing.
+_brightness_method = None   # "backlight" or "ddc", once one works
+_brightness_applied = None  # last percent successfully set
+_brightness_warned = False
+
+
+def _run_quiet(cmd, text_in=None):
+    try:
+        return subprocess.run(cmd, input=text_in, capture_output=True,
+                              text=True, timeout=25).returncode == 0
+    except Exception:
+        return False
+
+
+def _try_backlight(pct):
+    for base in sorted(glob.glob("/sys/class/backlight/*/")):
+        try:
+            max_b = int(open(base + "max_brightness").read().strip())
+        except Exception:
+            continue
+        val = max(1, round(pct * max_b / 100))
+        name = os.path.basename(base.rstrip("/"))
+        if _run_quiet(["brightnessctl", "-d", name, "set", str(val)]):
+            return True
+        if _run_quiet(["sudo", "-n", "brightnessctl", "-d", name, "set", str(val)]):
+            return True
+        if _run_quiet(["sudo", "-n", "tee", base + "brightness"], text_in=str(val)):
+            return True
+    return False
+
+
+def _try_ddc(pct):
+    if not shutil.which("ddcutil"):
+        return False
+    return (_run_quiet(["ddcutil", "setvcp", "10", str(pct)])
+            or _run_quiet(["sudo", "-n", "ddcutil", "setvcp", "10", str(pct)]))
+
+
+def set_brightness(pct):
+    """Set the panel brightness percent; True if a route worked."""
+    global _brightness_method
+    pct = max(1, min(100, int(pct)))
+    order = ["backlight", "ddc"]
+    if _brightness_method in order: # the known-good route first
+        order.insert(0, order.pop(order.index(_brightness_method)))
+    for method in order:
+        ok = _try_backlight(pct) if method == "backlight" else _try_ddc(pct)
+        if ok:
+            _brightness_method = method
+            return True
+    return False
+
+
+def apply_brightness():
+    """Apply the level for the current light/dark mode, if changed."""
+    global _brightness_applied, _brightness_warned
+    target = brightness_day if light_dark_mode == 1 else brightness_night
+    if target == _brightness_applied:
+        return
+    if set_brightness(target):
+        _brightness_applied = target
+    else:
+        _brightness_applied = target # do not retry every tick
+        if not _brightness_warned:
+            _brightness_warned = True
+            print("Brightness: no working control found (no backlight "
+                  "device, no ddcutil) - the brightness settings have "
+                  "no effect on this panel.")
+
+
 def toggle_time_mode():
     global use_screen_mode
 
@@ -315,6 +402,7 @@ def check_time_and_toggle(): # Set the light/dark mode from the configured windo
             bg_color = dark_bg_color
             msg_color = dark_msg_color
             label_color = dark_label_color
+        apply_brightness()
         return
 
     light_dark_mode = desired_mode
@@ -331,6 +419,7 @@ def check_time_and_toggle(): # Set the light/dark mode from the configured windo
 
     invisible_button5.config(text=button5_text)
     update_display_settings()
+    apply_brightness()
 
 
 def screen_mode():
@@ -356,6 +445,7 @@ def screen_mode():
     if debug_toggle == 1: print("light_dark_mode =",light_dark_mode)
     invisible_button5.config(text=button5_text) #
     update_display_settings()
+    apply_brightness()
 
 
 def api_book_name(book):
@@ -849,6 +939,7 @@ section h2 { font-size: 15px; margin: 0 0 10px 0; text-transform: uppercase;
 .s-themes { border-top-color: #e0af68; } .s-themes h2 { color: #e0af68; }
 .s-schedule { border-top-color: #d9a441; } .s-schedule h2 { color: #d9a441; }
 .s-verses { border-top-color: #9ece6a; } .s-verses h2 { color: #9ece6a; }
+.s-bright { border-top-color: #ffc777; } .s-bright h2 { color: #ffc777; }
 .s-system { border-top-color: #f7768e; } .s-system h2 { color: #f7768e; }
 label { display: block; font-size: 13px; color: #c3c9d1; margin: 10px 0 4px; }
 input[type=range] { width: 100%; }
@@ -976,6 +1067,20 @@ def admin_page():
              f"value='{_esc(_time_value(dark_mode_on))}'>")
     p.append("</section>")
 
+    p.append("<section class='s-bright'><h2>Brightness</h2>")
+    p.append(f"<label>Day brightness: <span id='o-brightness_day'>{brightness_day}</span>%</label>")
+    p.append(f"<input type='range' name='brightness_day' min='10' max='100' "
+             f"value='{brightness_day}' "
+             f"oninput=\"document.getElementById('o-brightness_day').textContent=this.value\">")
+    p.append(f"<label>Night brightness: <span id='o-brightness_night'>{brightness_night}</span>%</label>")
+    p.append(f"<input type='range' name='brightness_night' min='5' max='100' "
+             f"value='{brightness_night}' "
+             f"oninput=\"document.getElementById('o-brightness_night').textContent=this.value\">")
+    p.append("<p class='note'>Night brightness follows the dark mode schedule "
+             "above. It drives the panel itself (backlight or DDC); if this "
+             "display offers neither, the sliders have no effect.</p>")
+    p.append("</section>")
+
     p.append("<section class='s-verses'><h2>Verses</h2>")
     p.append("<label>Where verses come from</label>")
     p.append("<select name='verse_source'>")
@@ -1053,7 +1158,9 @@ def apply_settings_form(form):
     setv("hour_12", 1 if "hour_12" in form else 0)
     setv("use_screen_mode", 1 if "use_screen_mode" in form else 0)
     for name, lo, hi in (("font_label_size", 30, 120),
-                         ("font_msg_size", 14, 80)):
+                         ("font_msg_size", 14, 80),
+                         ("brightness_day", 10, 100),
+                         ("brightness_night", 5, 100)):
         if name in form:
             try:
                 setv(name, max(lo, min(hi, int(form[name]))))
@@ -1079,6 +1186,7 @@ def apply_settings_form(form):
         setv("theme", "custom")
     if changed:
         update_display_settings()
+    apply_brightness() # if a level changed, show it now
 
 
 def _verify_install():
@@ -1182,6 +1290,7 @@ class AdminHandler(BaseHTTPRequestHandler):
                 "version": VERSION,
                 "update_available": update_available(),
                 "verse_source": verse_source, "translation": translation,
+                "brightness_day": brightness_day, "brightness_night": brightness_night,
                 "theme": theme,
                 "ip": local_ip(),
             }
