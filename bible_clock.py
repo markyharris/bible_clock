@@ -24,6 +24,7 @@ import time
 import random
 import tkinter as tk
 from tkinter import *
+from tkinter import font as tkfont
 from time import strftime
 from bible_structure import *
 from bible_dict import *
@@ -107,7 +108,7 @@ OFFLINE_VERSION_NAME, OFFLINE_VERSION_FONT = next(
     ((v[0], v[1]) for v in bible_versions.values() if v[2] == "en-asv"),
     ("American Standard Version", "FreeSerif"))
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 VERSION_URL = "https://raw.githubusercontent.com/markyharris/bible_clock/main/version.txt"
 
 # Display themes. A theme is a preset bundle of the ordinary
@@ -555,6 +556,58 @@ def check_verse_len(verse_text):
     return max(12, temp_font_size)
 
  
+
+def _wrapped_height(font, text, width):
+    """Pixel height of text wrapped at width with font (greedy wrap)."""
+    space = font.measure(" ")
+    lines = 0
+    for segment in text.split("\n"):
+        words = segment.split()
+        if not words:
+            lines += 1
+            continue
+        lines += 1
+        cur = font.measure(words[0])
+        for word in words[1:]:
+            w = font.measure(word)
+            if cur + space + w <= width:
+                cur += space + w
+            else:
+                lines += 1
+                cur = w
+    return lines * font.metrics("linespace")
+
+
+def fit_verse_size(text, start_size):
+    """Shrink a verse font size until the text fits the screen.
+
+    check_verse_len's character-count ladder is a first guess, but
+    it cannot know the real screen or the real font: some verses
+    still wrapped to more lines than the display has room for, and
+    the Message widget clipped the overflow at the top and bottom.
+    This measures the actual font against the actual window and
+    steps the size down until the wrapped text fits the space the
+    book/time label leaves behind. It only ever shrinks - verses
+    that already fit keep the ladder's size.
+    """
+    try:
+        root.update_idletasks() # let the label settle so its height can be measured
+        wrap_width = msg.winfo_width()
+        if wrap_width < 100:
+            wrap_width = root.winfo_screenwidth() - 40
+        avail = (root.winfo_height() - clock_label.winfo_reqheight()
+                 - 80)  # divider, borders, footer, breathing room
+        size = start_size
+        while size > 10: # floor below the ladder's 12: tiny beats clipped
+            font = tkfont.Font(family=font_msg, size=size, slant="italic")
+            if _wrapped_height(font, text, wrap_width) <= avail:
+                break
+            size -= 2
+        return size
+    except Exception:
+        return start_size
+
+
 def update_time():
     """Updates the clock label with the current time."""
 
@@ -698,10 +751,11 @@ def update_time():
         font=(font_label,check_label_len(book_label+" "+chapter+":"+current_minutes))
         )
     
+    full_text = verse_text+"\n"+version_name +leng_of_verse
     msg.config(
-        text = verse_text+"\n"+version_name +leng_of_verse,
+        text = full_text,
         aspect=200,fg=msg_color,bg=bg_color,
-        font=(font_msg,check_verse_len(verse_text+"\n"+version_name +leng_of_verse),"italic")
+        font=(font_msg,fit_verse_size(full_text, check_verse_len(full_text)),"italic")
         )
     
 
@@ -1138,7 +1192,8 @@ if __name__ == "__main__":
     msg = Message(root,
         background=bg_color,
         foreground=msg_color,
-        font=(font_msg, font_msg_size)
+        font=(font_msg, font_msg_size),
+        width=sw-40 # wrap at (nearly) the full screen width: fewest lines, least height
     )
     msg.pack(anchor='center', expand=True)
     
