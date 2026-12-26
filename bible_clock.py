@@ -13,6 +13,7 @@ import sys
 import os
 import requests
 import subprocess
+import getpass
 import json
 import re
 import socket
@@ -108,7 +109,7 @@ OFFLINE_VERSION_NAME, OFFLINE_VERSION_FONT = next(
     ((v[0], v[1]) for v in bible_versions.values() if v[2] == "en-asv"),
     ("American Standard Version", "FreeSerif"))
 
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 VERSION_URL = "https://raw.githubusercontent.com/markyharris/bible_clock/main/version.txt"
 
 # Display themes. A theme is a preset bundle of the ordinary
@@ -1055,7 +1056,21 @@ def run_update():
         proc = subprocess.run(["git", "-C", _SCRIPT_DIR, "pull"],
                               capture_output=True, text=True, timeout=180)
         out = (proc.stdout + proc.stderr).strip()
-        _last_update_result = out[-500:] if out else "git pull produced no output."
+        if not out:
+            out = "git pull produced no output."
+        if "Permission denied" in out:
+            # Seen on Mark's Pi Dec 25, 2026: a past 'sudo git pull'
+            # left files in .git owned by root, so the app (running
+            # as the desktop user) cannot write FETCH_HEAD and every
+            # update fails the same way. Name the one-time fix with
+            # the real user and folder, not a placeholder.
+            out += ("\n\nThe clock cannot write to its own code folder - some of "
+                    "its files are owned by another user, usually from a past "
+                    "'sudo git pull'. Fix it once from a terminal on the Pi:\n"
+                    f"  sudo chown -R {getpass.getuser()} {_SCRIPT_DIR}\n"
+                    "Then press Update now again, and run future manual pulls "
+                    "without sudo.")
+        _last_update_result = out[-900:]
     except Exception as e:
         _last_update_result = f"Update failed: {e}"
 
