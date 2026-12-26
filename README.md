@@ -4,9 +4,11 @@ This project is based on similar gadgets available for sale retail, albeit witho
 
 The verses randomly change every minute to display a new Version and book.
 
-This software is written so that it must have Wifi access to display the verses. It uses a free Bible API at https://github.com/wldeh/bible-api. There are many Bible versions to choose from. The software uses a dictionary listing 10 or so of the available versions. This file is called 'bible_dict.py' and can be edited to add or remove versions. The software will randomly pick a Bible version, and book to display. So if the same version is desired each time, you will want to delete all but the desired version from this file.
+Verses normally come from a free Bible API at https://github.com/wldeh/bible-api, and the clock also bundles an offline copy of the ASV, so it keeps showing verses even with no network at all (see the 'verse_source' setting below). There are many Bible versions to choose from. The software uses a dictionary listing 11 of the available versions. This file is called 'bible_dict.py' and can be edited to add or remove versions. By default the software randomly picks a Bible version, and book, each minute. If the same version is desired each time, pick it in the Translation setting on the web admin page (below) — no file editing needed.
 
-If the verse is not properly returned from the API or if there is not a book, chapter and verse that matches the current time, then the current time alone will be displayed.
+If the verse is not properly returned from the API or if there is not a book, chapter and verse that matches the current time, then the current time alone will be displayed. Long verses are measured against the real screen and the font size steps down until the whole verse fits, so nothing is clipped at the top or bottom.
+
+For the full step-by-step build — parts list, assembly, install and setup — see <a href="HOWTO.md">HOWTO.md</a>.
 
 The software has 6 hidden buttons that can be touched to change the behavior. These 6 buttons are;
 <ul>
@@ -24,7 +26,7 @@ There is a config file (config.json, created next to the program the first time 
 
 The clock bundles an offline copy of the American Standard Version (public domain) in 'bible_asv.json'. The 'verse_source' setting in config.json chooses where verses come from: "auto" (the default) uses the online API and falls back to the bundled copy when a fetch fails, "online" uses the API only, and "offline" uses the bundled copy only, so the clock keeps showing verses with no network at all. The bundled file can be rebuilt or refreshed by running 'tools/build_offline_bible.py'.
 
-<b>Web admin:</b> the clock serves an admin page on port 5000 - http://&lt;the Pi's IP&gt;:5000, or http://bibleclock.local:5000 if the Pi's hostname is set to 'bibleclock' (sudo hostnamectl set-hostname bibleclock, then reboot). For the first ~45 seconds after startup the clock also shows the admin address at the bottom of its screen. From the admin page you can pick one of five display themes (Classic, Parchment, Midnight, Slate, Burgundy &amp; Gold), fine-tune colors and fonts, set the light/dark schedule, choose the verse source, and reboot or shut down the Pi. Themes are presets: picking one loads its colors and fonts into the ordinary settings, which can then be tweaked by hand (the theme then reads 'Custom'). The admin page also flags when an update is available on GitHub; nothing installs itself - press 'Update now' on the page to pull the latest code, then reboot to run it. There is no login on the admin page; it is meant for your home network only. The clock answers /api/status with a JSON identity ('device': 'bible-clock'), so the Project Finder tool recognizes it.
+<b>Web admin:</b> the clock serves an admin page on port 5000 - http://&lt;the Pi's IP&gt;:5000, or http://bibleclock.local:5000 if the Pi's hostname is set to 'bibleclock' (sudo hostnamectl set-hostname bibleclock, then reboot). For the first ~45 seconds after startup the clock also shows the admin address at the bottom of its screen. From the admin page you can pick one of five display themes (Classic, Parchment, Midnight, Slate, Burgundy &amp; Gold), fine-tune colors and fonts, set the light/dark schedule, set separate day and night screen brightness (the night level follows the dark-mode schedule), choose the verse source and a fixed translation if you want one, and reboot or shut down the Pi. Themes are presets: picking one loads its colors and fonts into the ordinary settings, which can then be tweaked by hand (the theme then reads 'Custom'). The admin page also flags when an update is available on GitHub; nothing installs itself - press 'Update now' on the page to pull the latest code, then reboot to run it. After a pull the program checks that the new code arrived intact and reports the result on the page — wait for that result before rebooting, and never reboot while a pull is running. If you ever pull by hand from a terminal, do it as the normal user, never 'sudo git pull': root-owned files in the folder will break later updates. There is no login on the admin page; it is meant for your home network only. The clock answers /api/status with a JSON identity ('device': 'bible-clock'), so the Project Finder tool recognizes it.
 
 <b>Rehoming (new Wi-Fi or new owner):</b> install Comitup once - 'sudo apt install comitup' - and the Pi offers its own setup access point and sign-in page whenever it cannot join a known network, so a new network never needs a keyboard, monitor or reflash. After it joins, the clock shows its admin address on screen as described above.
 
@@ -41,6 +43,17 @@ Another tool to help with development is to enable VNC on your RPi and use RealV
 
 Finally, If needed for your frame, use the display configuration menu on the desktop to invert the display so that the power plug is pointing down, rather than up. Go to 'Preferences/Screen Configuration'. When the next window appears, right click on the HDMI screen provided and select 'Orientation/Inverted'. This makes putting a frame together much easier. A 90 degree micro usb adapter really helped the display frame look clean. Obviously this is optional. 
 
+<h2>Parts</h2>
+<ul>
+<li>Raspberry Pi 4 or 5 (2 GB or more is plenty) with its official 5 V power supply
+<li>microSD card, 8 GB or larger (16–32 GB recommended)
+<li>Elecrow 5 inch 800x480 HDMI touchscreen (development unit), or another HDMI display — touch is optional, but the on-screen corner buttons need it
+<li>HDMI cable to suit the Pi (micro-HDMI on a Pi 4/5) and a USB cable for the display's touch and power
+<li>A case or frame to suit the display (the development unit used a 3D printed case; a wood frame works too)
+<li>Optional: a 90 degree USB adapter so the display's power cord exits the back of the frame
+</ul>
+<p>Full step-by-step build instructions are in <a href="HOWTO.md">HOWTO.md</a>.</p>
+
 <h2>Summary of the build</h2>
 <ul>
 <li>Use the Raspberry Pi imager (https://www.raspberrypi.com/software/) to install the latest version of the OS onto an SD card. 8 gigs or bigger seem to work fine. Change the settings to enable SSH, Wifi and Password.
@@ -53,11 +66,13 @@ Finally, If needed for your frame, use the display configuration menu on the des
 <b>Note:</b> you can also use the update mode on the desktop if you prefer.
   
 <ul>
+<li>Install the few extras the OS image does not carry;<p>
+<code>sudo apt install -y git python3-requests comitup brightnessctl ddcutil</code>
 <li>From the Terminal program, Clone the bible_clock software onto your RPi by entering<p>
-<code>sudo git clone https://github.com/markyharris/bible_clock.git</code><p>
+<code>git clone https://github.com/markyharris/bible_clock.git</code><p>
 <code>cd bible_clock</code>
 <li>Test software by entering;<p>
-<code>sudo python3 bible_clock.py</code>
+<code>python3 bible_clock.py</code>
 </ul><p>
 
 Connect the display screen you plan to use.
