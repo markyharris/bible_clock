@@ -42,6 +42,7 @@ SETTING_NAMES = [
     "bg_color", "msg_color", "label_color", "line_color",
     "border_color", "y_offset", "bdr_width",
     "font_label_size", "font_msg_size", "debug_toggle",
+    "verse_source",
 ]
 
 DEFAULT_SETTINGS = {
@@ -55,6 +56,7 @@ DEFAULT_SETTINGS = {
     "label_color": "red4", "line_color": "light grey",
     "border_color": "red4", "y_offset": 5, "bdr_width": 15,
     "font_label_size": 72, "font_msg_size": 36, "debug_toggle": 0,
+    "verse_source": "auto",
 }
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -86,6 +88,17 @@ def load_settings():
 
 
 globals().update(load_settings())
+
+if verse_source not in ("auto", "online", "offline"):
+    verse_source = "auto" # unknown value in the settings - use the default behavior
+
+# The bundled offline copy is the American Standard Version:
+# public domain, and the API's own default translation. Its
+# display name and font come from bible_dict, like any version.
+OFFLINE_BIBLE_PATH = os.path.join(_SCRIPT_DIR, "bible_asv.json")
+OFFLINE_VERSION_NAME, OFFLINE_VERSION_FONT = next(
+    ((v[0], v[1]) for v in bible_versions.values() if v[2] == "en-asv"),
+    ("American Standard Version", "FreeSerif"))
 
 
 
@@ -175,12 +188,45 @@ def screen_mode():
     update_display_settings()
 
 
+def api_book_name(book):
+    """The API's form of a book name: lowercase, spaces removed.
+
+    One exception: bible_structure calls the book "Psalm" but the
+    API files it under "psalms" - without this, every Psalms pick
+    404s and the clock shows just the time. The bundled offline
+    copy uses this same form for its keys.
+    """
+    name = book.replace(" ", "").lower()
+    return {"psalm": "psalms"}.get(name, name)
+
+
 def get_verse(version_code="en-asv", book = "genesis", chapter = "1", verse_num = "1"):
     """Returns the text of a verse given book, chapter and verse number."""
     if debug_toggle == 1: print("https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/"+version_code+"/books/"+book+"/chapters/"+chapter+"/verses/"+verse_num+".json") # debug
     response = requests.get("https://cdn.jsdelivr.net/gh/wldeh/bible-api/bibles/"+version_code+"/books/"+book+"/chapters/"+chapter+"/verses/"+verse_num+".json", timeout=10)
     data = response.json()
     return(data["text"])
+
+_offline_bible = None # bundled ASV text, loaded on first use
+
+
+def get_offline_verse(book, chapter, verse_num):
+    """The bundled ASV text for a verse, or "" if unavailable.
+
+    Takes the same arguments as get_verse (book in API form). The
+    data file is loaded once, lazily, so a clock that never needs
+    it never pays for it. A missing or unreadable file simply
+    means no offline copy - the clock carries on as before.
+    """
+    global _offline_bible
+    if _offline_bible is None:
+        try:
+            with open(OFFLINE_BIBLE_PATH, encoding="utf-8") as f:
+                _offline_bible = json.load(f)
+        except (OSError, ValueError):
+            _offline_bible = {}
+    return _offline_bible.get(book, {}).get(str(chapter), {}).get(str(verse_num), "")
+
 
 
 def get_time():
@@ -396,7 +442,7 @@ def update_time():
     for j in range(len(bible_structure)):
         book_name = get_random_bible_book() # proper name as written, e.g. "1 Samuel"
         book_label = book_name # display it exactly as written
-        book = book_name.lower().replace(" ", "") # API form
+        book = api_book_name(book_name) # API form
 
         verses = get_verses(book_name, chapter) # matches on the full name
         if verses == None: # if None, get another random book name
@@ -405,39 +451,74 @@ def update_time():
             continue
         break
 
-    try: # Get verse from API, with error catching. If error occurs, just display the time.
-        verse_text = get_verse(version_code, book, chapter, current_minutes) # Get verse from API
-        
-        if verse_text != "":
-            print(f"\033[1m\033[91m{book_label} {chapter}:{current_minutes}\033[0m - {verse_text}\n")
-        else:
-            print("\033[1m\033[91m"+current_time+"\033[0m"+"\n") # if there isn't a usable book, chapter, verse, then display time only
-            verse_text = ":::"
-
-    except Exception as e:
-        exc_type, exc_obj, exc_tb = sys.exc_info()
-        fname = os.path.split(exc_tb.tb_frame.f_code.co_filename)[1]
-        error_info = exc_type, fname, exc_tb.tb_lineno
+    # Get the verse text, honoring verse_source: "online" uses the
+    # API only, "offline" uses the bundled ASV copy only, and
+    # "auto" (the default) tries the API and falls back to the
+    # bundled copy when the fetch fails or comes back empty - so
+    # a Wi-Fi outage no longer leaves the clock showing just the
+    # time. If nothing usable turns up, display the time alone.
+    verse_text = ""
+    fetch_error = None
+    if verse_source != "offline":
+        try:
+            verse_text = get_verse(version_code, book, chapter, current_minutes) # Get verse from API
+        except Exception as e:
+            exc_type, exc_obj, exc_tb = sys.exc_info()
+            fname = os.path.split(exc_tb.tb_frame.f_code.co_filename)[1]
+            fetch_error = (e, exc_type, fname, exc_tb.tb_lineno)
+            verse_text = ""
+    if verse_text == "" and verse_source != "online":
+        offline_text = get_offline_verse(book, chapter, current_minutes)
+        if offline_text != "":
+            verse_text = offline_text
+            version_name = OFFLINE_VERSION_NAME # the bundled copy is the ASV
+            version_font = OFFLINE_VERSION_FONT
+            fetch_error = None
+    if verse_text != "":
+        print(f"\033[1m\033[91m{book_label} {chapter}:{current_minutes}\033[0m - {verse_text}\n")
+    elif fetch_error is not None:
+        e, exc_type, fname, tb_lineno = fetch_error
+        error_info = exc_type, fname, tb_lineno
         print("\033[1m\033[91m"+current_time+str(error_info)+"\033[0m"+"\n") # if there isn't a usable book, chapter, verse, then display time only
 
         if debug_toggle == 1:
-            verse_text = "Exception: "+str(e)+", "+str(exc_type)+", "+str(fname)+", "+str(exc_tb.tb_lineno)
+            verse_text = "Exception: "+str(e)+", "+str(exc_type)+", "+str(fname)+", "+str(tb_lineno)
         else: # If error occurred, display the current time alone.
             verse_text = ""
-        
+
         clock_label.config(
             text=current_time,
             fg=label_color,bg=bg_color,
             font=(version_font,
             font_label_size+10)
             )
-        
+
         msg.config(
             text = verse_text,
             aspect=200,fg=msg_color,bg=bg_color,
             font=(version_font,check_verse_len(verse_text),"italic")
             )
-    
+    elif verse_source == "online":
+        print("\033[1m\033[91m"+current_time+"\033[0m"+"\n") # the API answered but had no text - display time only
+        verse_text = ":::"
+    else:
+        # The bundled copy had nothing for this reference (its data
+        # file missing?) - display the current time alone.
+        print("\033[1m\033[91m"+current_time+"\033[0m"+"\n")
+        clock_label.config(
+            text=current_time,
+            fg=label_color,bg=bg_color,
+            font=(version_font,
+            font_label_size+10)
+            )
+
+        msg.config(
+            text = "",
+            aspect=200,fg=msg_color,bg=bg_color,
+            font=(version_font,check_verse_len(""),"italic")
+            )
+        verse_text = ""
+
     clock_label.after(ms_to_next_minute(), update_time) # Schedule the next update on the minute boundary
     if verse_text == "":
         return
