@@ -1,4 +1,4 @@
-# Bible Verse Clock v0.5 - Mark Harris
+# Bible Verse Clock v0.6 - Mark Harris
 # Based on API at https://github.com/wldeh/bible-api
 # tkinter color chart; https://cs111.wellesley.edu/archive/cs111_fall14/public_html/labs/lab12/tkintercolor.html
 # This version displays to cmd line and to Display in Full Screen Mode
@@ -14,6 +14,12 @@ import os
 import requests
 import subprocess
 import json
+import re
+import socket
+import threading
+import html
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import time
 import random
 import tkinter as tk
@@ -42,7 +48,7 @@ SETTING_NAMES = [
     "bg_color", "msg_color", "label_color", "line_color",
     "border_color", "y_offset", "bdr_width",
     "font_label_size", "font_msg_size", "debug_toggle",
-    "verse_source",
+    "verse_source", "font_label", "font_msg", "theme",
 ]
 
 DEFAULT_SETTINGS = {
@@ -57,6 +63,7 @@ DEFAULT_SETTINGS = {
     "border_color": "red4", "y_offset": 5, "bdr_width": 15,
     "font_label_size": 72, "font_msg_size": 36, "debug_toggle": 0,
     "verse_source": "auto",
+    "font_label": "FreeSerif", "font_msg": "FreeSerif", "theme": "classic",
 }
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -99,6 +106,150 @@ OFFLINE_BIBLE_PATH = os.path.join(_SCRIPT_DIR, "bible_asv.json")
 OFFLINE_VERSION_NAME, OFFLINE_VERSION_FONT = next(
     ((v[0], v[1]) for v in bible_versions.values() if v[2] == "en-asv"),
     ("American Standard Version", "FreeSerif"))
+
+VERSION = "0.6.0"
+VERSION_URL = "https://raw.githubusercontent.com/markyharris/bible_clock/main/version.txt"
+
+# Display themes. A theme is a preset bundle of the ordinary
+# color/font settings: light and dark palettes (background, time /
+# book label, verse text) plus the divider line, border and the
+# two display fonts. Applying one (from the web admin) copies its
+# values into those settings and saves; editing a color or font
+# afterwards marks the theme "custom". "Classic" is the look the
+# clock shipped with (the Tk color names as hex equivalents).
+THEMES = {
+    "classic": {
+        "label": "Classic",
+        "light": {"bg": "#FFDEAD", "label": "#8B0000", "msg": "#000000"},
+        "dark": {"bg": "#000000", "label": "#FFA500", "msg": "#FFFFFF"},
+        "line": "#D3D3D3", "border": "#8B0000",
+        "font_label": "FreeSerif", "font_msg": "FreeSerif",
+    },
+    "parchment": {
+        "label": "Parchment",
+        "light": {"bg": "#F5EBCB", "label": "#7A4A21", "msg": "#463322"},
+        "dark": {"bg": "#241A12", "label": "#E3B778", "msg": "#EDE0C8"},
+        "line": "#C8A165", "border": "#7A4A21",
+        "font_label": "P052", "font_msg": "P052",
+    },
+    "midnight": {
+        "label": "Midnight",
+        "light": {"bg": "#DCE7F5", "label": "#1E3A5F", "msg": "#22344D"},
+        "dark": {"bg": "#0A1428", "label": "#E8C97A", "msg": "#C7D5EA"},
+        "line": "#33507E", "border": "#1E3A5F",
+        "font_label": "C059", "font_msg": "C059",
+    },
+    "slate": {
+        "label": "Slate",
+        "light": {"bg": "#F2F3F5", "label": "#23272E", "msg": "#3B4149"},
+        "dark": {"bg": "#14161A", "label": "#E8EAED", "msg": "#C3C9D1"},
+        "line": "#9AA1AB", "border": "#3B4149",
+        "font_label": "DejaVu Sans", "font_msg": "DejaVu Sans",
+    },
+    "burgundy": {
+        "label": "Burgundy & Gold",
+        "light": {"bg": "#FAF0DC", "label": "#701627", "msg": "#47222E"},
+        "dark": {"bg": "#26090F", "label": "#E9C46A", "msg": "#EBDCC3"},
+        "line": "#B08D57", "border": "#701627",
+        "font_label": "URW Bookman", "font_msg": "URW Bookman",
+    },
+}
+
+# Fonts offered in the admin: families that ship with Raspberry Pi
+# OS (the URW base set, DejaVu and Liberation).
+FONT_CHOICES = [
+    "FreeSerif", "P052", "URW Bookman", "C059", "Nimbus Roman",
+    "DejaVu Serif", "DejaVu Sans", "Liberation Serif", "Liberation Sans",
+]
+
+# The shipped settings use Tk color names; the web admin's color
+# pickers need hex. Settings saved from the admin are hex already.
+TK_NAME_HEX = {
+    "black": "#000000", "white": "#FFFFFF", "navajo white": "#FFDEAD",
+    "red4": "#8B0000", "orange": "#FFA500", "light grey": "#D3D3D3",
+    "lightgray": "#D3D3D3",
+}
+
+
+def color_to_hex(value):
+    """A setting color as #RRGGBB for the admin's color inputs."""
+    v = str(value).strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", v):
+        return v
+    return TK_NAME_HEX.get(v.lower(), "#000000")
+
+
+def apply_theme(name):
+    """Load a theme's palettes and fonts into the settings.
+
+    Returns True when the theme exists. The values land in the
+    ordinary settings and are saved like any other change.
+    """
+    chosen = THEMES.get(name)
+    if chosen is None:
+        return False
+    light, dark = chosen["light"], chosen["dark"]
+    new_values = {
+        "light_bg_color": light["bg"],
+        "light_label_color": light["label"],
+        "light_msg_color": light["msg"],
+        "dark_bg_color": dark["bg"],
+        "dark_label_color": dark["label"],
+        "dark_msg_color": dark["msg"],
+        "line_color": chosen["line"], "border_color": chosen["border"],
+        "font_label": chosen["font_label"], "font_msg": chosen["font_msg"],
+        "theme": name,
+    }
+    changed = False
+    for key, value in new_values.items():
+        if globals()[key] != value:
+            globals()[key] = value
+            changed = True
+    if changed:
+        update_display_settings()
+    return True
+
+
+def local_ip():
+    """This Pi's LAN address (the one the admin page answers on)."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "127.0.0.1"
+
+
+_update_state = {"checked": 0.0, "remote": None}
+
+
+def _refresh_update_state():
+    try:
+        r = requests.get(VERSION_URL, timeout=8)
+        if r.status_code == 200:
+            _update_state["remote"] = r.text.strip()
+    except Exception:
+        pass
+    _update_state["checked"] = time.time()
+
+
+def update_available():
+    """True when GitHub's version.txt is newer than VERSION.
+
+    The check itself runs in a background thread at most once an
+    hour; this returns the last known answer so callers (the admin
+    page, /api/status) never block on the network. Nothing is ever
+    installed automatically - the admin's Update now button is the
+    owner's press, per the house rule.
+    """
+    if time.time() - _update_state["checked"] > 3600:
+        _update_state["checked"] = time.time()
+        threading.Thread(target=_refresh_update_state, daemon=True).start()
+    remote = _update_state["remote"]
+    return bool(remote) and remote != VERSION
+
 
 
 
@@ -145,7 +296,19 @@ def check_time_and_toggle(): # Set the light/dark mode from the configured windo
     if debug_toggle == 1: print("now=",now_minutes,"Light=",light_mode_on,"Dark=",dark_mode_on,"desired=",desired_mode)
 
     if desired_mode == light_dark_mode:
-        return # already in the right mode; nothing to change or save
+        # Already in the right mode - but still refresh the working
+        # colors from the active palette, so color edits made in
+        # the web admin land on the next tick instead of waiting
+        # for the next light/dark flip. Nothing is saved here.
+        if light_dark_mode == 1:
+            bg_color = light_bg_color
+            msg_color = light_msg_color
+            label_color = light_label_color
+        else:
+            bg_color = dark_bg_color
+            msg_color = dark_msg_color
+            label_color = dark_label_color
+        return
 
     light_dark_mode = desired_mode
     if light_dark_mode == 1:
@@ -427,13 +590,13 @@ def update_time():
         clock_label.config(
             text=current_time,
             fg=label_color,bg=bg_color,
-            font=(version_font,
+            font=(font_label,
             font_label_size+10)
             )
         msg.config(
             text="",
             aspect=200,fg=msg_color,bg=bg_color,
-            font=(version_font,check_verse_len(""),"italic")
+            font=(font_msg,check_verse_len(""),"italic")
             )
         clock_label.after(ms_to_next_minute(), update_time)
         return
@@ -489,14 +652,14 @@ def update_time():
         clock_label.config(
             text=current_time,
             fg=label_color,bg=bg_color,
-            font=(version_font,
+            font=(font_label,
             font_label_size+10)
             )
 
         msg.config(
             text = verse_text,
             aspect=200,fg=msg_color,bg=bg_color,
-            font=(version_font,check_verse_len(verse_text),"italic")
+            font=(font_msg,check_verse_len(verse_text),"italic")
             )
     elif verse_source == "online":
         print("\033[1m\033[91m"+current_time+"\033[0m"+"\n") # the API answered but had no text - display time only
@@ -508,14 +671,14 @@ def update_time():
         clock_label.config(
             text=current_time,
             fg=label_color,bg=bg_color,
-            font=(version_font,
+            font=(font_label,
             font_label_size+10)
             )
 
         msg.config(
             text = "",
             aspect=200,fg=msg_color,bg=bg_color,
-            font=(version_font,check_verse_len(""),"italic")
+            font=(font_msg,check_verse_len(""),"italic")
             )
         verse_text = ""
 
@@ -532,13 +695,13 @@ def update_time():
     clock_label.config(
         text=book_label+" "+chapter+":"+current_minutes,
         fg=label_color,bg=bg_color,
-        font=(version_font,check_label_len(book_label+" "+chapter+":"+current_minutes))
+        font=(font_label,check_label_len(book_label+" "+chapter+":"+current_minutes))
         )
     
     msg.config(
         text = verse_text+"\n"+version_name +leng_of_verse,
         aspect=200,fg=msg_color,bg=bg_color,
-        font=(version_font,check_verse_len(verse_text+"\n"+version_name +leng_of_verse),"italic")
+        font=(font_msg,check_verse_len(verse_text+"\n"+version_name +leng_of_verse),"italic")
         )
     
 
@@ -564,6 +727,380 @@ def ensure_fullscreen(attempt=0):
         root.after(2000, ensure_fullscreen, attempt + 1)
 
 
+
+# ------------------------------------------------------------------
+# Web admin
+#
+# A small admin page served on port 5000 (the Pi project port) by
+# a background thread, in the painter-clock style: headed sections
+# with their own accent colors, sliders with live readouts, and
+# every action returning to this page. It edits the same settings
+# the touch screen does (config.json, saved only on change), so
+# the two never fight. /api/status identifies the clock to the
+# Project Finder. No login - like the other house projects, this
+# page is for the home network only.
+# ------------------------------------------------------------------
+ADMIN_PORT = 5000
+admin_note = None  # footer label announcing the admin address
+_last_update_result = ""
+
+COLOR_FIELDS = [
+    ("light_bg_color", "Light background"),
+    ("light_label_color", "Light time / book"),
+    ("light_msg_color", "Light verse"),
+    ("dark_bg_color", "Dark background"),
+    ("dark_label_color", "Dark time / book"),
+    ("dark_msg_color", "Dark verse"),
+    ("line_color", "Divider line"),
+    ("border_color", "Border"),
+]
+
+ADMIN_CSS = """
+body { font-family: sans-serif; background: #14181d; color: #e8eaed;
+       margin: 0; padding: 16px; }
+.wrap { max-width: 640px; margin: 0 auto; }
+header { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+header img { width: 44px; height: 44px; }
+h1 { font-size: 22px; margin: 0; }
+.sub { color: #9aa1ab; font-size: 13px; margin-top: 2px; }
+section { background: #1d232b; border-radius: 10px; padding: 14px 16px;
+          margin-bottom: 14px; border-top: 4px solid #555; }
+section h2 { font-size: 15px; margin: 0 0 10px 0; text-transform: uppercase;
+             letter-spacing: 1px; }
+.s-display { border-top-color: #7aa2f7; } .s-display h2 { color: #7aa2f7; }
+.s-colors { border-top-color: #2ac3de; } .s-colors h2 { color: #2ac3de; }
+.s-themes { border-top-color: #e0af68; } .s-themes h2 { color: #e0af68; }
+.s-schedule { border-top-color: #d9a441; } .s-schedule h2 { color: #d9a441; }
+.s-verses { border-top-color: #9ece6a; } .s-verses h2 { color: #9ece6a; }
+.s-system { border-top-color: #f7768e; } .s-system h2 { color: #f7768e; }
+label { display: block; font-size: 13px; color: #c3c9d1; margin: 10px 0 4px; }
+input[type=range] { width: 100%; }
+output { color: #fff; font-weight: bold; }
+select, input[type=time] { font-size: 15px; padding: 6px; border-radius: 6px;
+  border: 1px solid #3a4048; background: #14181d; color: #e8eaed; width: 100%; }
+input[type=color] { width: 64px; height: 36px; border: none; background: none; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 18px; }
+.colorrow { display: flex; align-items: center; gap: 10px; }
+button { font-size: 15px; padding: 9px 16px; border-radius: 8px; border: none;
+         background: #2ac3de; color: #10222b; font-weight: bold; cursor: pointer; }
+button.save { background: #9ece6a; color: #1c2a12; width: 100%; padding: 12px; }
+button.danger { background: #f7768e; color: #2b1218; }
+button.update { background: #e0af68; color: #2b2110; }
+.themes { display: flex; flex-wrap: wrap; gap: 10px; }
+.swatch { background: #14181d; border: 2px solid #3a4048; border-radius: 10px;
+          padding: 8px; cursor: pointer; text-align: center; width: 104px; }
+.swatch.active { border-color: #e0af68; }
+.swatch .chips { display: flex; height: 26px; border-radius: 5px;
+                 overflow: hidden; margin-bottom: 6px; }
+.swatch .chips span { flex: 1; }
+.swatch .tname { color: #e8eaed; font-size: 12.5px; font-weight: bold; }
+.badge { display: inline-block; background: #e0af68; color: #2b2110;
+         border-radius: 20px; padding: 2px 10px; font-size: 12.5px;
+         font-weight: bold; }
+.note { color: #9aa1ab; font-size: 12.5px; }
+pre { background: #14181d; border-radius: 8px; padding: 10px; overflow-x: auto;
+      font-size: 12.5px; white-space: pre-wrap; }
+.sysrow { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+"""
+
+
+def _esc(value):
+    return html.escape(str(value), quote=True)
+
+
+def _time_value(hhmm):
+    v = str(hhmm).zfill(4)
+    return v[:2] + ":" + v[2:]
+
+
+def admin_page():
+    """The admin page HTML, built from the current settings."""
+    ip = local_ip()
+    admin_url = f"http://{ip}:{ADMIN_PORT}"
+    p = []
+    p.append("<!DOCTYPE html><html><head><meta charset='utf-8'>")
+    p.append("<meta name='viewport' content='width=device-width, initial-scale=1'>")
+    p.append("<title>Bible Clock Admin</title>")
+    p.append("<link rel='icon' type='image/png' href='/icon.png'>")
+    p.append(f"<style>{ADMIN_CSS}</style></head><body><div class='wrap'>")
+    p.append("<header><img src='/icon.png' alt=''>")
+    p.append(f"<div><h1>Bible Clock</h1><div class='sub'>Version {_esc(VERSION)}"
+             f" &middot; {admin_url} &middot; bibleclock.local:{ADMIN_PORT}</div>")
+    if update_available():
+        remote = _update_state.get("remote") or ""
+        p.append(f"<div style='margin-top:4px'><span class='badge'>"
+                 f"Update available: v{_esc(remote)}</span></div>")
+    p.append("</div></header>")
+
+    # ---- Themes ----------------------------------------------------
+    p.append("<section class='s-themes'><h2>Theme</h2><div class='themes'>")
+    for key, t in THEMES.items():
+        active = " active" if theme == key else ""
+        p.append("<form method='post' action='/theme'>")
+        p.append(f"<input type='hidden' name='theme' value='{_esc(key)}'>")
+        p.append(f"<button type='submit' class='swatch{active}'>")
+        p.append("<span class='chips'>"
+                 f"<span style='background:{t['light']['bg']}'></span>"
+                 f"<span style='background:{t['light']['label']}'></span>"
+                 f"<span style='background:{t['dark']['bg']}'></span>"
+                 f"<span style='background:{t['dark']['label']}'></span></span>")
+        p.append(f"<span class='tname'>{_esc(t['label'])}</span></button></form>")
+    p.append("</div>")
+    if theme == "custom":
+        p.append("<p class='note'>Current look: Custom - colors or fonts were "
+                 "changed by hand after a theme was picked.</p>")
+    p.append("<p class='note'>Picking a theme loads its colors and fonts into "
+             "the settings below; you can still fine-tune them afterwards.</p>")
+    p.append("</section>")
+
+    # ---- One settings form: Display, Colors, Schedule, Verses -------
+    p.append("<form method='post' action='/settings'>")
+    p.append("<section class='s-display'><h2>Display</h2>")
+    p.append("<label>Time / book size: <output id='o-label-size'>"
+             f"{font_label_size}</output></label>")
+    p.append(f"<input type='range' name='font_label_size' min='30' max='120' "
+             f"value='{font_label_size}' "
+             "oninput='document.getElementById(\"o-label-size\").textContent=this.value'>")
+    p.append("<label>Verse size: <output id='o-msg-size'>"
+             f"{font_msg_size}</output></label>")
+    p.append(f"<input type='range' name='font_msg_size' min='14' max='80' "
+             f"value='{font_msg_size}' "
+             "oninput='document.getElementById(\"o-msg-size\").textContent=this.value'>")
+    for field, title in (("font_label", "Time / book font"),
+                         ("font_msg", "Verse font")):
+        p.append(f"<label>{title}</label><select name='{field}'>")
+        for font in FONT_CHOICES:
+            sel = " selected" if globals()[field] == font else ""
+            p.append(f"<option value='{_esc(font)}'{sel}>{_esc(font)}</option>")
+        p.append("</select>")
+    checked = " checked" if hour_12 == 1 else ""
+    p.append(f"<label><input type='checkbox' name='hour_12'{checked}> "
+             "12-hour clock (uncheck for 24-hour)</label>")
+    p.append("</section>")
+
+    p.append("<section class='s-colors'><h2>Colors</h2><div class='grid'>")
+    for field, title in COLOR_FIELDS:
+        p.append(f"<div class='colorrow'><input type='color' name='{field}' "
+                 f"value='{_esc(color_to_hex(globals()[field]))}'>"
+                 f"<label style='margin:0'>{title}</label></div>")
+    p.append("</div><p class='note'>Colors land on the next minute tick. "
+             "The divider line is drawn at startup, so its color takes "
+             "effect when the clock restarts.</p></section>")
+
+    p.append("<section class='s-schedule'><h2>Light / Dark Schedule</h2>")
+    checked = " checked" if use_screen_mode == 1 else ""
+    p.append(f"<label><input type='checkbox' name='use_screen_mode'{checked}> "
+             "Switch light / dark by time of day</label>")
+    p.append("<label>Light mode starts</label>")
+    p.append(f"<input type='time' name='light_mode_on' "
+             f"value='{_esc(_time_value(light_mode_on))}'>")
+    p.append("<label>Dark mode starts</label>")
+    p.append(f"<input type='time' name='dark_mode_on' "
+             f"value='{_esc(_time_value(dark_mode_on))}'>")
+    p.append("</section>")
+
+    p.append("<section class='s-verses'><h2>Verses</h2>")
+    p.append("<label>Where verses come from</label>")
+    p.append("<select name='verse_source'>")
+    for value, title in (("auto", "Auto - online first, bundled copy as backup"),
+                         ("online", "Online only"),
+                         ("offline", "Offline only - bundled ASV")):
+        sel = " selected" if verse_source == value else ""
+        p.append(f"<option value='{value}'{sel}>{title}</option>")
+    p.append("</select></section>")
+    p.append("<button type='submit' class='save'>Save settings</button>")
+    p.append("</form>")
+
+    # ---- System -------------------------------------------------------
+    p.append("<section class='s-system'><h2>System</h2>")
+    p.append(f"<div>Admin page: {admin_url} (also bibleclock.local:{ADMIN_PORT})</div>")
+    p.append(f"<div>Version: {_esc(VERSION)}</div>")
+    if update_available():
+        remote = _update_state.get("remote") or ""
+        p.append(f"<div style='margin-top:6px'><span class='badge'>"
+                 f"Update available: v{_esc(remote)}</span></div>")
+        p.append("<form method='post' action='/update' style='margin-top:8px'>"
+                 "<button type='submit' class='update'>Update now</button></form>")
+        p.append("<p class='note'>Update now pulls the latest code from GitHub. "
+                 "Reboot afterwards to run it.</p>")
+    else:
+        p.append("<div>The clock is up to date.</div>")
+    if _last_update_result:
+        p.append(f"<pre>{_esc(_last_update_result)}</pre>")
+    p.append("<div class='sysrow'>")
+    p.append("<form method='post' action='/reboot'>"
+             "<button type='submit' onclick='return confirm(\"Reboot the clock?\")'>"
+             "Reboot</button></form>")
+    p.append("<form method='post' action='/shutdown'>"
+             "<button type='submit' class='danger' "
+             "onclick='return confirm(\"Shut the clock down?\")'>"
+             "Shut down</button></form>")
+    p.append("</div></section>")
+    p.append("</div></body></html>")
+    return "".join(p)
+
+
+def apply_settings_form(form):
+    """Apply one admin settings submission to the live settings.
+
+    Only values that actually changed are written, and the file is
+    saved once at the end - the same rule the touch screen follows.
+    """
+    changed = False
+    theme_touched = False
+
+    def setv(name, value, theme_control=False):
+        nonlocal changed, theme_touched
+        if globals()[name] != value:
+            globals()[name] = value
+            changed = True
+            if theme_control:
+                theme_touched = True
+
+    setv("hour_12", 1 if "hour_12" in form else 0)
+    setv("use_screen_mode", 1 if "use_screen_mode" in form else 0)
+    for name, lo, hi in (("font_label_size", 30, 120),
+                         ("font_msg_size", 14, 80)):
+        if name in form:
+            try:
+                setv(name, max(lo, min(hi, int(form[name]))))
+            except ValueError:
+                pass
+    if form.get("font_label") in FONT_CHOICES:
+        setv("font_label", form["font_label"], theme_control=True)
+    if form.get("font_msg") in FONT_CHOICES:
+        setv("font_msg", form["font_msg"], theme_control=True)
+    if form.get("verse_source") in ("auto", "online", "offline"):
+        setv("verse_source", form["verse_source"])
+    for name in ("light_mode_on", "dark_mode_on"):
+        v = form.get(name, "").replace(":", "")
+        if len(v) == 4 and v.isdigit():
+            setv(name, v)
+    for name, _title in COLOR_FIELDS:
+        v = form.get(name, "")
+        if re.fullmatch(r"#[0-9a-fA-F]{6}", v or ""):
+            setv(name, v, theme_control=True)
+    if theme_touched and theme != "custom":
+        setv("theme", "custom")
+    if changed:
+        update_display_settings()
+
+
+def run_update():
+    """The admin's Update now: pull the latest code from GitHub.
+
+    The result is shown on the admin page; the owner reboots from
+    the same page when ready. Nothing here runs on its own.
+    """
+    global _last_update_result
+    try:
+        proc = subprocess.run(["git", "-C", _SCRIPT_DIR, "pull"],
+                              capture_output=True, text=True, timeout=180)
+        out = (proc.stdout + proc.stderr).strip()
+        _last_update_result = out[-500:] if out else "git pull produced no output."
+    except Exception as e:
+        _last_update_result = f"Update failed: {e}"
+
+
+class AdminHandler(BaseHTTPRequestHandler):
+    """Serves the admin page, /api/status and the icon."""
+
+    def log_message(self, *args):
+        pass  # keep the clock's console for verses
+
+    def _send(self, code, body, content_type="text/html; charset=utf-8"):
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _redirect_home(self):
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.end_headers()
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/":
+            self._send(200, admin_page())
+        elif path == "/api/status":
+            status = {
+                "device": "bible-clock",
+                "name": "Bible Clock",
+                "version": VERSION,
+                "update_available": update_available(),
+                "verse_source": verse_source,
+                "theme": theme,
+                "ip": local_ip(),
+            }
+            self._send(200, json.dumps(status), "application/json")
+        elif path == "/icon.png":
+            try:
+                with open(os.path.join(_SCRIPT_DIR, "bible_icon.png"), "rb") as f:
+                    self._send(200, f.read(), "image/png")
+            except OSError:
+                self._send(404, "no icon")
+        else:
+            self._send(404, "not found")
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length).decode("utf-8", "replace")
+        form = {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
+        if path == "/settings":
+            apply_settings_form(form)
+            self._redirect_home()
+        elif path == "/theme":
+            apply_theme(form.get("theme", ""))
+            self._redirect_home()
+        elif path == "/update":
+            run_update()
+            self._redirect_home()
+        elif path == "/reboot":
+            self._send(200, "<p>Rebooting - the clock will be back in a moment.</p>")
+            threading.Timer(1.0, reboot_pi).start()
+        elif path == "/shutdown":
+            self._send(200, "<p>Shutting down.</p>")
+            threading.Timer(1.0, shutdown_pi).start()
+        else:
+            self._send(404, "not found")
+
+
+def start_admin_server():
+    """Start the web admin in a background thread (never fatal)."""
+    try:
+        server = ThreadingHTTPServer(("0.0.0.0", ADMIN_PORT), AdminHandler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        print(f"Web admin listening on port {ADMIN_PORT}")
+    except Exception as e:
+        print(f"Web admin failed to start: {e}")
+
+
+def announce_admin_address(attempt=0):
+    """Show the admin address on screen once the network is up.
+
+    This is the 'you just joined a network - here is your admin
+    page' moment: the address stays up for about 45 s, then the
+    footer clears. Retries for the first couple of minutes while
+    Wi-Fi settles.
+    """
+    if admin_note is None:
+        return
+    ip = local_ip()
+    if ip != "127.0.0.1":
+        note = (f"Admin page: http://{ip}:{ADMIN_PORT}   "
+                f"(or bibleclock.local:{ADMIN_PORT})")
+        admin_note.config(text=note)
+        print(note)
+        root.after(45000, lambda: admin_note.config(text=""))
+    elif attempt < 45:
+        root.after(2000, announce_admin_address, attempt + 1)
+
+
 # Main Execution
 if __name__ == "__main__":
     # Create the main window using tkinter
@@ -583,7 +1120,7 @@ if __name__ == "__main__":
     # Create a Label widget to display the Book and time 
     clock_label = tk.Label(
         root,
-        font=("Z003", font_label_size, 'bold'),
+        font=(font_label, font_label_size, 'bold'),
         background=bg_color,
         foreground=msg_color
     )
@@ -597,7 +1134,7 @@ if __name__ == "__main__":
     msg = Message(root,
         background=bg_color,
         foreground=msg_color,
-        font=("Z003", font_msg_size)
+        font=(font_msg, font_msg_size)
     )
     msg.pack(anchor='center', expand=True)
     
@@ -674,6 +1211,15 @@ if __name__ == "__main__":
 
     # Guard against the boot-time fullscreen race
     ensure_fullscreen()
+
+    # Footer announcing the web admin address on screen for a
+    # while after startup, so the owner can find the admin page
+    # after a Wi-Fi join or a rehome; then start the admin server.
+    admin_note = tk.Label(root, text="", background=bg_color,
+                          foreground=msg_color, font=(font_msg, 13))
+    admin_note.pack(side="bottom", pady=4)
+    announce_admin_address()
+    start_admin_server()
 
     # Start the Tkinter event loop
     root.mainloop()
